@@ -173,18 +173,22 @@ inline void PDF_positivity_test(BSDFModel bsdf_model, Vector3f wo, unsigned int 
 
 // Integrate over the surface point with the given shading model to find the light reflected towards wo.
 template <typename BSDFModel, typename LightSource>
-inline Math::RGB integrate_light_over_surface(Vector3f wo, Vector3f surface_point, Vector3f surface_normal,
-                                              BSDFModel bsdf_model, LightSource light_source, unsigned int sample_count) {
+inline RGB integrate_light_over_surface(Vector3f wo, Vector3f surface_point, Vector3f surface_normal,
+                                        BSDFModel bsdf_model, LightSource light_source, unsigned int sample_count) {
+
+    Matrix3x3f input_to_shading = compute_TBN(surface_normal);
+    Vector3f shading_wo = input_to_shading * wo;
+
     RGB monte_carlo_estimation = RGB::black();
-    
+
     // Sample lights
     for (int s = 0; s < sample_count; ++s) {
         auto light_sample = light_source.sample_radiance(surface_point, BSDFTestUtils::bsdf_rng_sample2f(s));
-        Vector3f wi = light_sample.direction_to_light;
+        Vector3f shading_wi = input_to_shading * light_sample.direction_to_light;
 
-        auto bsdf_response = bsdf_model.evaluate_with_PDF(wo, wi);
+        auto bsdf_response = bsdf_model.evaluate_with_PDF(shading_wo, shading_wi);
         if (bsdf_response.PDF.is_valid_and_not_delta_dirac()) {
-            float abs_cos_theta_i = abs(dot(surface_normal, wi));
+            float abs_cos_theta_i = abs(shading_wi.z);
 
             RGB contribution = light_sample.radiance * bsdf_response.reflectance * abs_cos_theta_i / light_sample.PDF.value();
             float mis_weight = MonteCarlo::balance_heuristic(light_sample.PDF, bsdf_response.PDF);
@@ -192,14 +196,16 @@ inline Math::RGB integrate_light_over_surface(Vector3f wo, Vector3f surface_poin
         }
     }
 
+    Matrix3x3f shading_to_input = transpose(input_to_shading);
+
     // Sample BSDF
     for (int s = 0; s < sample_count; ++s) {
-        auto bsdf_sample = bsdf_model.sample(wo, BSDFTestUtils::bsdf_rng_sample3f(s, sample_count));
-        Vector3f wi = bsdf_sample.direction;
+        auto bsdf_sample = bsdf_model.sample(shading_wo, BSDFTestUtils::bsdf_rng_sample3f(s, sample_count));
+        Vector3f input_wi = shading_to_input * bsdf_sample.direction;
 
-        auto light_response = light_source.evaluate_with_PDF(surface_point, wi);
+        auto light_response = light_source.evaluate_with_PDF(surface_point, input_wi);
         if (light_response.PDF.is_valid_and_not_delta_dirac()) {
-            float abs_cos_theta_i = abs(dot(surface_normal, wi));
+            float abs_cos_theta_i = abs(bsdf_sample.direction.z);
 
             RGB contribution = light_response.radiance * bsdf_sample.reflectance * abs_cos_theta_i / bsdf_sample.PDF.value();
             float mis_weight = MonteCarlo::balance_heuristic(bsdf_sample.PDF, light_response.PDF);
