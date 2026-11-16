@@ -49,7 +49,7 @@ public:
     static inline bool has(LightSourceID light_ID) { return m_UID_generator.has(light_ID) && get_changes(light_ID).not_set(Change::Destroyed); }
 
     static LightSourceID create_sphere_light(SceneNodeID node_ID, Math::RGB power, float radius);
-    static LightSourceID create_disk_light(SceneNodeID node_ID, Math::RGB power, float radius);
+    static LightSourceID create_disk_light(SceneNodeID node_ID, Math::RGB power, float radius, float cos_cutoff_angle = 0);
     static LightSourceID create_spot_light(SceneNodeID node_ID, Math::RGB power, float radius, float cos_angle);
     static LightSourceID create_directional_light(SceneNodeID node_ID, Math::RGB radiance);
     static void destroy(LightSourceID light_ID);
@@ -70,11 +70,16 @@ public:
     static void set_sphere_light_radius(LightSourceID light_ID, float radius);
 
     // Disk light.
+    // A directional disk spotlight with, i.e. a spotlight with a ninety degree cutoff angle, will have infinite emitted radiance.
+    // We avoid this by clamping the cosine cutoff angle to 0.98.
+    static constexpr float cos_min_cutoff_angle() { return 0.98f; };
     static inline bool is_delta_disk_light(LightSourceID light_ID) { assert(get_type(light_ID) == Type::Disk); return m_lights[light_ID].disk.radius == 0.0f; }
     static inline Math::RGB get_disk_light_power(LightSourceID light_ID) { return m_lights[light_ID].color; }
     static void set_disk_light_power(LightSourceID light_ID, Math::RGB power);
     static inline float get_disk_light_radius(LightSourceID light_ID) { assert(get_type(light_ID) == Type::Disk); return m_lights[light_ID].disk.radius; }
     static void set_disk_light_radius(LightSourceID light_ID, float radius);
+    static inline float get_disk_light_cos_cutoff_angle(LightSourceID light_ID) { assert(get_type(light_ID) == Type::Disk); return m_lights[light_ID].disk.cos_cutoff_angle / float(USHRT_MAX); }
+    static void set_disk_light_cos_cutoff_angle(LightSourceID light_ID, float cos_cutoff_angle);
 
     // Spot light
     static inline bool is_delta_spot_light(LightSourceID light_ID) { assert(get_type(light_ID) == Type::Spot); return m_lights[light_ID].spot.radius == 0.0f || m_lights[light_ID].spot.cos_angle == USHRT_MAX; }
@@ -122,7 +127,8 @@ private:
             } sphere;
 
             struct {
-                float radius;
+                half_float::half radius;
+                unsigned short cos_cutoff_angle;
             } disk;
 
             struct {
@@ -204,13 +210,15 @@ public:
 // ---------------------------------------------------------------------------
 class DiskLight final : public LightSource {
 public:
+    inline static constexpr float cos_min_cutoff_angle() { return LightSources::cos_min_cutoff_angle(); };
+
     // -----------------------------------------------------------------------
     // Constructors and destructors.
     // -----------------------------------------------------------------------
     DiskLight() : LightSource(LightSourceID::invalid_UID()) {}
     DiskLight(LightSource light) : LightSource(light) { assert(light.get_type() == LightSources::Type::Disk); }
-    DiskLight(SceneNode node, Math::RGB power, float radius)
-        : LightSource(LightSources::create_disk_light(node.get_ID(), power, radius)) {}
+    DiskLight(SceneNode node, Math::RGB power, float radius, float cos_cutoff_angle = 0)
+        : LightSource(LightSources::create_disk_light(node.get_ID(), power, radius, cos_cutoff_angle)) {}
 
     static DiskLight invalid() { return DiskLight(); }
 
@@ -222,6 +230,8 @@ public:
     inline void set_power(Math::RGB power) { LightSources::set_disk_light_power(m_ID, power); }
     inline float get_radius() const { return LightSources::get_disk_light_radius(m_ID); }
     inline void set_radius(float radius) { LightSources::set_disk_light_radius(m_ID, radius); }
+    inline float get_cos_cutoff_angle() const { return LightSources::get_disk_light_cos_cutoff_angle(m_ID); }
+    inline void set_cos_cutoff_angle(float cos_cutoff_angle) { LightSources::set_disk_light_cos_cutoff_angle(m_ID, cos_cutoff_angle); }
 };
 
 // ---------------------------------------------------------------------------

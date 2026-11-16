@@ -1,3 +1,4 @@
+
 // Test Bifrost Light sources.
 // ---------------------------------------------------------------------------
 // Copyright (C) Bifrost. See AUTHORS.txt for authors.
@@ -65,7 +66,6 @@ TEST_F(Scene_LightSource, create_sphere_light) {
     const Math::RGB light_power(100.0f);
     const float light_radius = 2.0f;
 
-    LightSources::allocate(2u);
     SphereLight light = SphereLight(light_node, light_power, light_radius);
     EXPECT_TRUE(light.exists());
 
@@ -90,21 +90,50 @@ TEST_F(Scene_LightSource, create_disk_light) {
 
     const Math::RGB light_power(100.0f);
     const float light_radius = 2.0f;
+    const float light_cos_cutoff_angle = 0.5f;
 
-    LightSources::allocate(2u);
-    DiskLight light = DiskLight(light_node, light_power, light_radius);
+    DiskLight light = DiskLight(light_node, light_power, light_radius, light_cos_cutoff_angle);
     EXPECT_TRUE(light.exists());
 
     EXPECT_EQ(LightSources::Type::Disk, light.get_type());
     EXPECT_EQ(light_node, light.get_node());
     EXPECT_EQ(light_power, light.get_power());
     EXPECT_EQ(light_radius, light.get_radius());
+    EXPECT_FLOAT_EQ_EPS(light_cos_cutoff_angle, light.get_cos_cutoff_angle(), 1.0f / 65536.0f);
 
     // Test scene node created notification.
     Core::Iterable<LightSources::ChangedIterator> changed_lights = LightSources::get_changed_lights();
     EXPECT_EQ(1, changed_lights.end() - changed_lights.begin());
     EXPECT_EQ(light, *changed_lights.begin());
     EXPECT_EQ(LightSources::Change::Created, light.get_changes());
+
+    LightSources::deallocate();
+}
+
+TEST_F(Scene_LightSource, disk_cutoff_angle_is_clamped) {
+    LightSources::allocate(2u);
+
+    SceneNode light_node = SceneNode("Light");
+
+    const Math::RGB light_power(100.0f);
+    const float light_radius = 2.0f;
+    const float light_cos_full_cutoff_angle = 1.0f;
+
+    EXPECT_LT(DiskLight::cos_min_cutoff_angle(), light_cos_full_cutoff_angle);
+
+    { // Test that constructor clamps the cutoff angle.
+        DiskLight light = DiskLight(light_node, light_power, light_radius, light_cos_full_cutoff_angle);
+        EXPECT_FLOAT_EQ_EPS(DiskLight::cos_min_cutoff_angle(), light.get_cos_cutoff_angle(), 1.0f / 65536.0f);
+    }
+
+    { // Test that the setter clamps the cutoff angle.
+        float unclamped_cutoff_angle = 0.5f;
+        DiskLight light = DiskLight(light_node, light_power, light_radius, unclamped_cutoff_angle);
+        EXPECT_FLOAT_EQ_EPS(unclamped_cutoff_angle, light.get_cos_cutoff_angle(), 1.0f / 65536.0f);
+
+        light.set_cos_cutoff_angle(light_cos_full_cutoff_angle);
+        EXPECT_FLOAT_EQ_EPS(DiskLight::cos_min_cutoff_angle(), light.get_cos_cutoff_angle(), 1.0f / 65536.0f);
+    }
 
     LightSources::deallocate();
 }
@@ -116,7 +145,6 @@ TEST_F(Scene_LightSource, create_directional_light) {
 
     const Math::RGB light_radiance(2.0f);
 
-    LightSources::allocate(2u);
     DirectionalLight light = DirectionalLight(light_node, light_radiance);
     EXPECT_TRUE(light.exists());
 
