@@ -309,7 +309,9 @@ _inline_all_archs_ float evaluate_disk_light(Math::IsotropicLTC bsdf, Math::Vect
     Vector3f v2 = M_inverse * disk.bitangent;
 
     // Reject point behind the plane of the disk light
-    if (!is_two_sided && dot(cross(v1, v2), center) < 0.0)
+    Vector3f ellipse_normal = cross(v1, v2);
+    float light_orientation = dot(ellipse_normal, center);
+    if (!is_two_sided && light_orientation < 0.0)
         return 0.0f;
 
     // Compute eigenvectors of ellipse - Slide 50
@@ -324,29 +326,30 @@ _inline_all_archs_ float evaluate_disk_light(Math::IsotropicLTC bsdf, Math::Vect
     if (pow2(d12) / (d11 * d22) > determinant_threshold) { // Slide 60
 
         // Compute trace and determinant of 2x2 matrix
+        // The determinant d11 * d22 - d12^2 equals |v1 x v2|^2, which cannot cancel to a negative value for thin ellipses.
         float trace = d11 + d22;
-        float determinant = -d12 * d12 + d11 * d22;
+        float ellipse_normal_length_sqrd = magnitude_squared(ellipse_normal);
+        float determinant = ellipse_normal_length_sqrd;
+        float sqrt_determinant = sqrt(determinant);
 
         // use sqrt matrix to solve for eigenvalues - Slide 55 - 58
-        float two_sqrt_det = 2.0f * sqrt(determinant);
-        float u = 0.5 * sqrt(trace - two_sqrt_det);
-        float v = 0.5 * sqrt(trace + two_sqrt_det);
-        float e_max = pow2(u + v);
-        float e_min = pow2(u - v);
+        float two_sqrt_det = 2.0f * sqrt_determinant;
+        float u_sqrd = trace - two_sqrt_det;
+        float v_sqrd = trace + two_sqrt_det;
+        float e_max = 0.25 * (u_sqrd + v_sqrd + 2 * sqrt(max(0.0f, u_sqrd * v_sqrd))); // Computes 0.25 * pow2(u + v) = 0.25 * (u^2 + v^2 + 2uv)
 
-        Vector3f temp_v1, temp_v2;
-        if (d11 > d22) {
-            temp_v1 = v1 * d12 + v2 * (e_max - d11);
-            temp_v2 = v1 * d12 + v2 * (e_min - d11);
-        } else {
-            temp_v1 = v2 * d12 + v1 * (e_max - d22);
-            temp_v2 = v2 * d12 + v1 * (e_min - d22);
-        }
+        Vector3f major_axis;
+        if (d11 > d22)
+            major_axis = v1 * d12 + v2 * (e_max - d11);
+        else
+            major_axis = v2 * d12 + v1 * (e_max - d22);
 
-        b = 1.0 / e_min;
-        a_over_b = e_min / e_max; // a = 1 / e_max
-        v1 = normalize(temp_v1);
-        v2 = normalize(temp_v2);
+        b = e_max / determinant; // For reference: b = 1.0 / e_min and e_min = determinant / e_max
+        a_over_b = 1 / (e_max * b); // For reference: a = 1 / e_max
+        v1 = normalize(major_axis);
+        // The minor axis is computed orthogonal to the major axis, as computing it from e_min cancels for thin ellipses
+        // and the slightest tilt towards the major axis then corrupts the center's minor coordinate.
+        v2 = cross(ellipse_normal, v1) / sqrt_determinant;
     } else {
         float a = 1.0 / d11;
         b = 1.0 / d22;
