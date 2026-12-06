@@ -62,6 +62,7 @@ set(MATH_SRCS
   Math/LTCTest.h
   Math/MatrixTest.h
   Math/OctahedralNormalTest.h
+  Math/PlaneTest.h
   Math/QuaternionTest.h
   Math/RNGTest.h
   Math/StatisticsTest.h

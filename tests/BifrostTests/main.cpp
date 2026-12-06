@@ -45,6 +45,7 @@
 #include <Math/LTCTest.h>
 #include <Math/MatrixTest.h>
 #include <Math/OctahedralNormalTest.h>
+#include <Math/PlaneTest.h>
 #include <Math/QuaternionTest.h>
 #include <Math/RNGTest.h>
 #include <Math/StatisticsTest.h>
