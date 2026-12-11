@@ -208,6 +208,132 @@ GTEST_TEST(Assets_Shading_LightSources_DiskLight_LTC, LTC_integration_is_stable_
     EXPECT_RGB_EQ_PCT(reflectance_ltc_light, reflectance_area_light, 0.001f);
 }
 
+GTEST_TEST(Assets_Shading_LightSources_DiskLight_LTC, approximate_disk_overlap_by_disk_continuity_test) {
+    using namespace Bifrost::Math;
+
+    // Move a disk that is fully enclosed in the other disk outside in small steps.
+    // The disk should go from being fully reproduced by the overlap to no overlap.
+    // At each tested position the overlap should be equal or less than the previous.
+
+    Vector3f big_disk_center = Vector3f::zero();
+    float big_disk_radius = 4.0f;
+
+    Vector3f small_disk_start = Vector3f(2, 0, 0);
+    Vector3f small_disk_end = Vector3f(6, 0, 0);
+    float small_disk_radius = 2;
+
+    // Small disk is fully inside the big disk and should be returned as the result.
+    auto full_overlap = DiskLight::approximate_disk_overlap_by_disk(big_disk_center, big_disk_radius, small_disk_start, small_disk_radius);
+    EXPECT_VECTOR3F_EQ(small_disk_start, full_overlap.Center);
+    EXPECT_FLOAT_EQ(small_disk_radius, full_overlap.Radius);
+
+    float previous_disk_x = small_disk_start.x;
+    float previous_radius = small_disk_radius;
+
+    int step_count = 100;
+    for (int i = 0; i <= step_count; ++i) {
+        float t = i / float(step_count);
+        Vector3f small_disk_position = lerp(small_disk_start, small_disk_end, t);
+
+        auto full_overlap = DiskLight::approximate_disk_overlap_by_disk(big_disk_center, big_disk_radius, small_disk_position, small_disk_radius);
+        EXPECT_LE(full_overlap.Radius, previous_radius);
+        if (full_overlap.Radius > 0.0f)
+            EXPECT_GE(full_overlap.Center.x, previous_disk_x);
+
+        previous_disk_x = full_overlap.Center.x;
+        previous_radius = full_overlap.Radius;
+
+        if (i == step_count)
+            // In the final iteration the small disk is fully outside the big disk and the overlap is 0.
+            EXPECT_FLOAT_EQ(0.0f, full_overlap.Radius);
+    }
+}
+
+GTEST_TEST(Assets_Shading_LightSources_DiskLight_LTC, LTC_spot_light_approximation_regression_test) {
+    using namespace Bifrost::Math;
+
+    // For the test we will set up a spotlight with a radius of 2units.
+    // The falloff of the spotlight will be 2units per 1 unit forward, meaning the point in the center one unit in front of the light will be fully lit.
+    // We'll compare the accuracy of the LTC approximation by testing six samples one unit apart, starting from the center position and moving outwards.
+
+    float cos_cutoff_angle = normalize(Vector2f(2, 1)).x;
+    Disk light_surface = Disk(Vector3f(0, 0, 1), 2, Vector3f(0, 0, -1));
+    DiskLight one_sided_light = DiskLight(light_surface, RGB(5), false, cos_cutoff_angle);
+    DiskLight two_sided_light = DiskLight(light_surface, RGB(10), true, cos_cutoff_angle);
+
+    Vector3f lit_position_in_front = light_surface.center + light_surface.normal;
+    Vector3f shaded_normal_in_front = -light_surface.normal;
+    Vector3f lit_position_behind = light_surface.center - light_surface.normal;
+    Vector3f shaded_normal_behind = light_surface.normal;
+
+    auto lambert_bsdf = BSDFs::LambertWrapper();
+    auto ltc_lambert_bsdf = Bifrost::Assets::Shading::LTC::lambert_LTC_coefficients();
+
+    float max_error_percentage = 0.02f;
+
+    const int test_count = 6;
+    for (int i = 0; i < test_count; ++i) {
+        Vector3f shaded_position = lit_position_in_front + Vector3f(i, 0, 0);
+        Vector3f shaded_normal = shaded_normal_in_front;
+        Vector3f wo = shaded_normal;
+
+        // The surfaces are mirrored around the light, so lit front and backside yield the same results.
+        RGB monte_carlo_reflectance = BSDFTestUtils::integrate_light_over_surface(wo, shaded_position, shaded_normal, lambert_bsdf, two_sided_light, 1024);
+
+        // Test surface in front of one sided light.
+        RGB ltc_reflectance = one_sided_light.evaluate(ltc_lambert_bsdf, wo, shaded_position, shaded_normal);
+        EXPECT_RGB_EQ_PCT(monte_carlo_reflectance, ltc_reflectance, max_error_percentage);
+
+        // Test surface in front of two sided light.
+        ltc_reflectance = two_sided_light.evaluate(ltc_lambert_bsdf, wo, shaded_position, shaded_normal);
+        EXPECT_RGB_EQ_PCT(monte_carlo_reflectance, ltc_reflectance, max_error_percentage);
+
+        { // Test surface behind
+            Vector3f shaded_position = lit_position_behind + Vector3f(i, 0, 0);
+            Vector3f shaded_normal = shaded_normal_behind;
+            Vector3f wo = shaded_normal;
+
+            // Test surface behind the two sided light is lit.
+            ltc_reflectance = two_sided_light.evaluate(ltc_lambert_bsdf, wo, shaded_position, shaded_normal);
+            EXPECT_RGB_EQ_PCT(monte_carlo_reflectance, ltc_reflectance, max_error_percentage);
+
+            // Test surface behind the one sided light is in shadow.
+            ltc_reflectance = one_sided_light.evaluate(ltc_lambert_bsdf, wo, shaded_position, shaded_normal);
+            EXPECT_RGB_EQ_PCT(RGB::black(), ltc_reflectance, max_error_percentage);
+        }
+    }
+}
+
+GTEST_TEST(Assets_Shading_LightSources_DiskLight_LTC, LTC_delta_spot_light_approximation_regression_test) {
+    using namespace Bifrost::Math;
+
+    // 45 degree cutoff angle
+    float cos_cutoff_angle = normalize(Vector2f(1, 1)).x;
+
+    Disk light_surface = Disk(Vector3f(0, 0, 1), 0, Vector3f(0, 0, -1));
+    DiskLight light = DiskLight(light_surface, RGB(10), true, cos_cutoff_angle);
+
+    Vector3f lit_position_in_front = light_surface.center + light_surface.normal;
+    Vector3f lit_position_behind_light_cutoff = lit_position_in_front + Vector3f(0.9f, 0, 0);
+    Vector3f lit_position_after_spot_cutoff = lit_position_in_front + Vector3f(1.1f, 0, 0);
+    Vector3f shaded_normal = -light_surface.normal;
+
+    Vector3f tested_positions[3] = { lit_position_in_front, lit_position_behind_light_cutoff, lit_position_after_spot_cutoff };
+
+    auto lambert_bsdf = BSDFs::LambertWrapper();
+    auto ltc_lambert_bsdf = Bifrost::Assets::Shading::LTC::lambert_LTC_coefficients();
+
+    for (Vector3f lit_position : tested_positions) {
+        Vector3f wo = shaded_normal;
+
+        const int sample_count = 1; // Sample count of 1 is enough with delta lights.
+        RGB monte_carlo_reflectance = BSDFTestUtils::integrate_light_over_surface(wo, lit_position, shaded_normal, lambert_bsdf, light, sample_count);
+        RGB ltc_reflectance = light.evaluate(ltc_lambert_bsdf, wo, lit_position, shaded_normal);
+
+        EXPECT_RGB_EQ_PCT(monte_carlo_reflectance, ltc_reflectance, 1e-4f);
+    }
+}
+
 } // NS Bifrost::Assets::Shading::LightSources
 
 #endif // _BIFROST_ASSETS_SHADING_LIGHTSOURCES_DISK_LIGHT_LTC_TEST_H_
