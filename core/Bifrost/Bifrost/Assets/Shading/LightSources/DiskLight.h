@@ -59,6 +59,7 @@ public:
     _inline_all_archs_ Math::Vector3f get_normal() const { return m_surface.normal; }
     _inline_all_archs_ float get_cos_cutoff_angle() const { return m_cos_cutoff_angle; }
     _inline_all_archs_ bool is_two_sided() const { return m_is_two_sided; }
+    _inline_all_archs_ bool is_spot_light() const { return m_cos_cutoff_angle > 0.0f; }
 
     _inline_all_archs_ Math::RGB get_power() const { return m_power; }
     _inline_all_archs_ Math::RGB get_emitted_radiance() const {
@@ -171,14 +172,69 @@ public:
             Vector3f direction_to_light = direction_to_center / sqrt(distance_to_light_squared);
             float abs_cos_theta_light = abs(dot(direction_to_light, m_surface.normal));
 
+            // Check if the direction to the position is outside of the cutoff angle
+            float cos_light_angle = dot(direction_to_light, m_surface.normal);
+            if (abs(cos_light_angle) < m_cos_cutoff_angle)
+                return RGB::black();
+
             RGB radiance = m_power * abs_cos_theta_light / (PIf * distance_to_light_squared);
             radiance *= m_is_two_sided ? 0.5f : 1.0f;
+
+            // Scale emitted radiance by the maximal allowed cutoff angle.
+            radiance /= 1 - Math::pow2(m_cos_cutoff_angle);
 
             Matrix3x3f world_to_shading = LtcAreaLight::ltc_shading_space(wo, lit_surface_normal);
             return radiance * ltc_bsdf_model.evaluate(world_to_shading * direction_to_light);
         }
 
-        auto disk_control_points = LtcAreaLight::DiskControlPoints(m_surface);
+        // Compute reduction in light contribution if the light is a spotlight.
+        Disk disk_surface = m_surface;
+        if (is_spot_light()) {
+            // Approximate the intensity of the spot light be estimating the part of the light that can illuminate the surface.
+            // Project cone with spot light angle from lit position to light source's plane, yielding a disk in the plane that can illuminate the lit position.
+            // Compute the area overlap between the cone's projected disk and the light source disk.
+            // The light's surface is replaced by a disk with center inside the overlap and a radius representing the area of the overlap.
+
+            Vector3f projected_center = lit_position + m_surface.normal * signed_distance_to_plane;
+            float sin_cutoff_angle = safe_sqrt(1 - pow2(m_cos_cutoff_angle));
+            float projected_cone_radius = abs(signed_distance_to_plane) * sin_cutoff_angle / m_cos_cutoff_angle;
+
+            // Compute overlap between m_surface disk and projected disk.
+            // https://mathworld.wolfram.com/Circle-CircleIntersection.html
+            float distance_between_centers = magnitude(projected_center - m_surface.center);
+            float r1 = m_surface.radius;
+            float r2 = projected_cone_radius;
+
+            if (distance_between_centers >= r1 + r2)
+                // The disks don't overlap, so the lit position can't be reached by the light.
+                return RGB::black();
+            else if (distance_between_centers <= abs(r1 - r2)) {
+                // One disk is completely contained within the other.
+                if (projected_cone_radius < m_surface.radius)
+                    disk_surface = Disk(projected_center, projected_cone_radius, m_surface.normal);
+            } else {
+                // Compute area of the partial overlap.
+                float d = distance_between_centers;
+                float d1 = (pow2(d) + pow2(r1) - pow2(r2)) / (2.0f * d); // Distance from m_surface's center to the radical line.
+                float d2 = d - d1;                                       // Distance from the projected disk's center to the radical line.
+
+                float segment1 = pow2(r1) * acos(clamp(d1 / r1, -1.0f, 1.0f));
+                float segment2 = pow2(r2) * acos(clamp(d2 / r2, -1.0f, 1.0f));
+                float triangle_area = 0.5f * safe_sqrt((-d + r1 + r2) * (d + r1 - r2) * (d - r1 + r2) * (d + r1 + r2));
+
+                float overlap_area = segment1 + segment2 - triangle_area;
+
+                // Approximate overlapping area by a disk with radius that yields the same surface area.
+                float overlap_radius = sqrt(overlap_area * RECIP_PIf);
+
+                // Approximate centroid over disk overlap as point on the radical line.
+                Vector3f overlap_centroid = lerp(m_surface.center, projected_center, d1 / d);
+
+                disk_surface = Disk(overlap_centroid, overlap_radius, m_surface.normal);
+            }
+        }
+
+        auto disk_control_points = LtcAreaLight::DiskControlPoints(disk_surface);
         float disk_light_integral = LtcAreaLight::evaluate_disk_light(ltc_bsdf_model, wo, lit_position, lit_surface_normal, disk_control_points, true);
         return get_emitted_radiance() * disk_light_integral;
     }
