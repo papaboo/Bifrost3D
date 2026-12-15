@@ -73,6 +73,42 @@ float3 evaluate_sphere_light_GGX(SphereLight light, float3 wo, float3 specularit
 // Area light evaluation with linearly transformed cosine material approximations.
 //-----------------------------------------------------------------------------
 
+// Approximate the overlapping region between two disk by a another disk.
+// The approximation returns a disk with the same area as the overlapping region and a center inside the overlapping region.
+// The input disks are assumed to be in the same plane, but the orientation of the plane is not important for the computation.
+float4 approximate_disk_overlap_by_disk(float3 disk_center1, float radius1, float3 disk_center2, float radius2) {
+    // https://mathworld.wolfram.com/Circle-CircleIntersection.html
+    float distance_between_centers = length(disk_center1 - disk_center2);
+    float r1 = radius1;
+    float r2 = radius2;
+
+    if (distance_between_centers >= r1 + r2)
+        return float4(0, 0, 0, 0);
+    else if (distance_between_centers <= abs(r1 - r2)) {
+        // One disk is completely contained within the other.
+        return r1 < r2 ? float4(disk_center1, r1) : float4(disk_center2, r2);
+    } else {
+        // Compute area of the partial overlap.
+        float d = distance_between_centers;
+        float d1 = (pow2(d) + pow2(r1) - pow2(r2)) / (2.0f * d); // Distance from m_surface's center to the radical line.
+        float d2 = d - d1;                                       // Distance from the projected disk's center to the radical line.
+
+        float segment1 = pow2(r1) * acos(clamp(d1 / r1, -1.0f, 1.0f));
+        float segment2 = pow2(r2) * acos(clamp(d2 / r2, -1.0f, 1.0f));
+        float triangle_area = 0.5f * safe_sqrt((-d + r1 + r2) * (d + r1 - r2) * (d - r1 + r2) * (d + r1 + r2));
+
+        float overlap_area = segment1 + segment2 - triangle_area;
+
+        // Approximate overlapping area by a disk with radius that yields the same surface area.
+        float overlap_radius = sqrt(overlap_area * RECIP_PI);
+
+        // Approximate centroid over disk overlap as point on the radical line.
+        float3 overlap_centroid = lerp(disk_center1, disk_center2, d1 / d);
+
+        return float4(overlap_centroid, overlap_radius);
+    }
+}
+
 // Evaluates an area light and scales it by the BSDF.
 float3 evaluate_area_light(LightData light, ShadingModels::BsdfLtcStack bsdf_ltcs, float3 world_wo, float3 world_position, float3 world_normal) {
 #pragma warning (disable: 4000) // Disable warning about uninitialized variable. The compiler won't tell which variable it is and it's a false positive.
@@ -81,11 +117,35 @@ float3 evaluate_area_light(LightData light, ShadingModels::BsdfLtcStack bsdf_ltc
         float3 forward = light.is_spot_light() ? light.spot_direction() : normalize(light.sphere_position() - world_position);
         float3x3 light_coordinate_system = create_TBN(forward);
 
-        float radius = light.is_spot_light() ? light.spot_radius() : light.sphere_radius();
+        float3 disk_center = light.is_spot_light() ? light.spot_position() : light.sphere_position();
+        float disk_radius = light.is_spot_light() ? light.spot_radius() : light.sphere_radius();
+
+        if (light.is_spot_light() && light.spot_cos_cutoff_angle() > 0.0) {
+            // Approximate the intensity of the spot light be estimating the part of the light that can illuminate the surface.
+            // Project cone with spot light angle from lit position to light source's plane, yielding a disk in the plane that can illuminate the lit position.
+            // Compute the area overlap between the cone's projected disk and the light source disk.
+            // The light's surface is replaced by a disk with center inside the overlap and a radius representing the area of the overlap.
+
+            float3 direction_to_center = disk_center - world_position;
+            float signed_distance_to_plane = dot(direction_to_center, light.spot_direction());
+            float3 projected_center = world_position + light.spot_direction() * signed_distance_to_plane;
+            float cos_cutoff_angle = light.spot_cos_cutoff_angle();
+            float sin_cutoff_angle = safe_sqrt(1 - pow2(cos_cutoff_angle));
+            float projected_cone_radius = abs(signed_distance_to_plane) * sin_cutoff_angle / cos_cutoff_angle;
+
+            float4 overlap_approximation = approximate_disk_overlap_by_disk(disk_center, disk_radius, projected_center, projected_cone_radius);
+            disk_center = overlap_approximation.xyz;
+            disk_radius = overlap_approximation.w;
+
+            // If the lit position is outside the spot light cone, then the disk radius is zero and we can early out.
+            if (disk_radius == 0.0)
+                return float3(0, 0, 0);
+        }
+
         float3 disk_control_points[3] = {
-            disk_control_points[0] = light.spot_position(),
-            disk_control_points[1] = radius * light_coordinate_system[0], // light tangent
-            disk_control_points[2] = radius * light_coordinate_system[1] }; // light bitangent
+            disk_control_points[0] = disk_center,
+            disk_control_points[1] = disk_radius * light_coordinate_system[0], // light tangent
+            disk_control_points[2] = disk_radius * light_coordinate_system[1] }; // light bitangent
 
         float3 reflectance = float3(0, 0, 0);
 #pragma warning (disable: 3557) // Disable warning about potential loop unrolling. For some materials the count will be a constant, for others it will be a variable.
