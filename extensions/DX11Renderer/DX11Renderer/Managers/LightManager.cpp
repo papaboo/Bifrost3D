@@ -50,7 +50,7 @@ Dx11Light light_creation(LightSource light) {
 
         gpu_light.disk.radius = host_light.get_radius();
 
-        gpu_light.disk.cos_angle = 0.0f;
+        gpu_light.disk.cos_angle = host_light.get_cos_cutoff_angle();
 
         Vector3f direction = global_transform.rotation.forward();
         memcpy(&gpu_light.disk.direction, &direction, sizeof(gpu_light.disk.direction));
