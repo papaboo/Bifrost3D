@@ -30,6 +30,34 @@ private:
     float m_surface_area;
     bool m_is_two_sided;
 
+    _inline_all_archs_ bool intersect_light(Math::Vector3f lit_position, Math::Vector3f direction_to_light) const {
+        float distance = Math::Intersect::ray_disk(lit_position, direction_to_light, m_surface.center, m_surface.normal, m_surface.radius);
+        return Math::Intersect::valid_hit(distance);
+    }
+
+    _inline_all_archs_ bool samplable_disk(Math::Vector3f lit_position, float signed_distance_to_plane,
+                                           Math::Vector3f& sampled_center, float& sampled_radius) const {
+        // If the light is a spot light, then the lit position can only be illuminated by a point
+        // inside a cone with an apex at the lit position and the aperture the same as the light's cos_cutoff_angle.
+        // The most effective sampling strategy is to sample whichever disk is the smallest,
+        // the disk light or the projected cut through the cone.
+        // Source: Prashant Sharma
+        float sin_cutoff_angle = Math::safe_sqrt(1 - Math::pow2(m_cos_cutoff_angle));
+        float projected_cone_radius = abs(signed_distance_to_plane) * sin_cutoff_angle / m_cos_cutoff_angle;
+
+        if (projected_cone_radius < m_surface.radius) {
+            // Cut in the projected cone is smaller than the light source, so we sample that instead.
+            Math::Vector3f projected_center = lit_position + m_surface.normal * signed_distance_to_plane;
+            sampled_center = projected_center;
+            sampled_radius = projected_cone_radius;
+            return true;
+        } else {
+            sampled_center = m_surface.center;
+            sampled_radius = m_surface.radius;
+            return false;
+        }
+    }
+
 public:
 
     // A minimally enforced cutoff angle to avoid infinite power and delta light sampling.
@@ -93,20 +121,28 @@ public:
             light_sample.radiance = m_power * abs_cos_theta_light / (PIf * pow2(light_sample.distance));
             light_sample.PDF = MonteCarlo::PDF::delta_dirac(1);
         } else {
+            Vector3f sampled_center;
+            float sampled_radius;
+            bool non_surface_distribution = samplable_disk(lit_position, signed_distance_to_plane, sampled_center, sampled_radius);
+
             // Sample the disk.
-            auto disk_sample = Distributions::Disk::sample_solid_angle(lit_position, m_surface.center, m_surface.radius, m_surface.normal, random_sample);
+            auto disk_sample = Distributions::Disk::sample_solid_angle(lit_position, sampled_center, sampled_radius, m_surface.normal, random_sample);
+
+            if (isinf(disk_sample.PDF))
+                // Lit position is in the plane spanned by the disk.
+                return LightSample::none();
 
             light_sample.distance = magnitude(disk_sample.direction);
             light_sample.direction_to_light = disk_sample.direction / light_sample.distance;
             light_sample.PDF = disk_sample.PDF;
 
-            if (isinf(light_sample.PDF.value()))
-                // Lit position is in the plane spanned by the disk.
-                return LightSample::none();
-
             // Compute radiance.
             Math::RGB emitted_power = m_power / (PIf * m_surface_area);
             light_sample.radiance = emitted_power;
+
+            // Spot light samples' can be drawn from a different distribution than the light's surface and we have to check if the sample hits the disk.
+            if (non_surface_distribution && !intersect_light(lit_position, light_sample.direction_to_light))
+                light_sample.radiance = Math::RGB::black();
         }
 
         // Check if the direction to the position is outside of the cutoff angle
@@ -143,13 +179,22 @@ public:
 
         if (is_delta_light())
             return Math::MonteCarlo::PDF::delta_dirac(0);
-        else
-            return Distributions::Disk::solid_angle_PDF(lit_position, direction_to_light, m_surface.center, m_surface.radius, m_surface.normal);
+        else {
+            Vector3f sampled_center;
+            float sampled_radius;
+            samplable_disk(lit_position, signed_distance_to_plane, sampled_center, sampled_radius);
+
+            return Distributions::Disk::solid_angle_PDF(lit_position, direction_to_light, sampled_center, sampled_radius, m_surface.normal);
+        }
     }
 
     _inline_all_archs_ LightResponse evaluate_with_PDF(Math::Vector3f lit_position, Math::Vector3f direction_to_light) const {
         auto PDF = pdf(lit_position, direction_to_light);
         if (PDF.invalid_or_delta_dirac())
+            return { Math::RGB::black(), PDF };
+
+        // Spot light samples' can be drawn from a different distribution than the light's surface and we have to check if the sample hits the disk.
+        if (!intersect_light(lit_position, direction_to_light))
             return { Math::RGB::black(), PDF };
 
         return { get_emitted_radiance(), PDF };
