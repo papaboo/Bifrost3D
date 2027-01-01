@@ -60,6 +60,23 @@ public:
     __always_inline__ GPU_ENABLED Vector3f get_normal() const { return { a, b, c }; }
 
     // --------------------------------------------------------------------------------------------
+    // Utility methods
+    // --------------------------------------------------------------------------------------------
+    __always_inline__ float signed_distance_to_point(Vector3f point) const {
+        return a * point.x + b * point.y + c * point.z + d;
+    }
+
+    __always_inline__ Vector3f project_point_to_plane(Vector3f point) const {
+        float distance_to_plane = signed_distance_to_point(point);
+        return point - get_normal() * distance_to_plane;
+    }
+
+    __always_inline__ static Vector3f project_point_to_plane(Vector3f point, Vector3f plane_position, Vector3f plane_normal) {
+        float distance_to_plane = dot(point - plane_position, plane_normal);
+        return point - plane_normal * distance_to_plane;
+    }
+
+    // --------------------------------------------------------------------------------------------
     // To string.
     // --------------------------------------------------------------------------------------------
 #ifndef GPU_COMPILATION

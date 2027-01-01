@@ -71,7 +71,7 @@ public:
 
     std::string to_string() const {
         std::ostringstream out;
-        out << "Burley: diffuse albedo: " << m_parameters.diffuse_albedo << ", diffuse mean free path: " << m_parameters.diffuse_mean_free_path;
+        out << "Burley: surface albedo: " << m_parameters.surface_albedo << ", surface mean free path: " << m_parameters.surface_mean_free_path;
         return out.str();
     }
 };

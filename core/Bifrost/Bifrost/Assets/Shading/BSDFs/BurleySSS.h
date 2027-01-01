@@ -9,6 +9,7 @@
 #ifndef _BIFROST_ASSETS_SHADING_BSDFS_BURLEY_SSS_H_
 #define _BIFROST_ASSETS_SHADING_BSDFS_BURLEY_SSS_H_
 
+#include <Bifrost/Assets/Shading/Constants.h>
 #include <Bifrost/Assets/Shading/Utils.h>
 #include <Bifrost/Math/Distributions.h>
 
@@ -32,63 +33,68 @@ using namespace Bifrost::Math;
 struct Parameters {
     enum class LightConfig { Search, Diffuse };
 
-    RGB diffuse_albedo;
+    RGB surface_albedo;
 
     // l / s from equation 3 in Approximate Reflectance Profiles for Efficient Subsurface Scattering
-    Vector3f diffuse_mean_free_path;
+    // Shapes the height and width of the subsurface scattering kernel.
+    Vector3f surface_mean_free_path;
 
     // Equation 5 in Approximate Reflectance Profiles for Efficient Subsurface Scattering.
-    _inline_all_archs_ static Vector3f search_light_mean_free_path_scaling_term(RGB diffuse_albedo) {
-        RGB a = diffuse_albedo - 0.8f;
+    _inline_all_archs_ static Vector3f search_light_mean_free_path_scaling_term(RGB surface_albedo) {
+        RGB a = surface_albedo - 0.8f;
         RGB aaa = a * a * a;
-        RGB s = 1.85f - diffuse_albedo + RGB(abs(aaa.r), abs(aaa.g), abs(aaa.b)) * 7.0f;
+        RGB s = 1.85f - surface_albedo + RGB(abs(aaa.r), abs(aaa.g), abs(aaa.b)) * 7.0f;
         return { s.r, s.g, s.b };
     }
 
     // Equation 6 in Approximate Reflectance Profiles for Efficient Subsurface Scattering.
-    _inline_all_archs_ static Vector3f diffuse_light_mean_free_path_scaling_term(RGB diffuse_albedo) {
-        RGB s = 1.9f - diffuse_albedo + pow2(diffuse_albedo - 0.8f) * 3.5f;
+    _inline_all_archs_ static Vector3f diffuse_light_mean_free_path_scaling_term(RGB surface_albedo) {
+        RGB s = 1.9f - surface_albedo + pow2(surface_albedo - 0.8f) * 3.5f;
         return { s.r, s.g, s.b };
     }
 
-    _inline_all_archs_ static Parameters create(RGB diffuse_albedo, Vector3f mean_free_path, LightConfig light_config = LightConfig::Diffuse) {
+    _inline_all_archs_ static Parameters create(RGB surface_albedo, Vector3f mean_free_path, LightConfig light_config = LightConfig::Diffuse) {
         Vector3f s = light_config == LightConfig::Diffuse ?
-            diffuse_light_mean_free_path_scaling_term(diffuse_albedo) :
-            search_light_mean_free_path_scaling_term(diffuse_albedo);
-        return { diffuse_albedo, mean_free_path / s };
+            diffuse_light_mean_free_path_scaling_term(surface_albedo) :
+            search_light_mean_free_path_scaling_term(surface_albedo);
+        return { surface_albedo, mean_free_path / s };
+    }
+
+    _inline_all_archs_ float max_surface_mean_free_path() {
+        return max(surface_mean_free_path.x, max(surface_mean_free_path.y, surface_mean_free_path.z));
     }
 };
 
 // Equation 2 in Approximate Reflectance Profiles for Efficient Subsurface Scattering.
-_inline_all_archs_ float evaluate(float entry_and_exit_distance, float diffuse_mean_free_path) {
+_inline_all_archs_ float evaluate(float entry_and_exit_distance, float surface_mean_free_path) {
     // Note: These are not actually derived as single and multi scattering terms, but can be viewed as such and it makes the code names more readable.
-    float single_scattering_term = expf(-entry_and_exit_distance / (3.0f * diffuse_mean_free_path));
+    float single_scattering_term = expf(-entry_and_exit_distance / (3.0f * surface_mean_free_path));
     float multi_scattering_term = single_scattering_term * single_scattering_term * single_scattering_term;
-    float normalizer = 8 * PIf * diffuse_mean_free_path * entry_and_exit_distance;
+    float normalizer = 8 * PIf * surface_mean_free_path * entry_and_exit_distance;
 
     return (single_scattering_term + multi_scattering_term) / normalizer;
 }
 
-_inline_all_archs_ RGB evaluate(float entry_and_exit_distance, Vector3f diffuse_mean_free_path) {
-    return { evaluate(entry_and_exit_distance, diffuse_mean_free_path.x),
-             evaluate(entry_and_exit_distance, diffuse_mean_free_path.y),
-             evaluate(entry_and_exit_distance, diffuse_mean_free_path.z) };
+_inline_all_archs_ RGB evaluate(float entry_and_exit_distance, Vector3f surface_mean_free_path) {
+    return { evaluate(entry_and_exit_distance, surface_mean_free_path.x),
+             evaluate(entry_and_exit_distance, surface_mean_free_path.y),
+             evaluate(entry_and_exit_distance, surface_mean_free_path.z) };
 }
 
 // Equation 3 in Approximate Reflectance Profiles for Efficient Subsurface Scattering.
 _inline_all_archs_ RGB evaluate(Parameters params, Vector3f po, Vector3f pi) {
     float r = distance(po, pi);
-    return params.diffuse_albedo * evaluate(r, params.diffuse_mean_free_path);
+    return params.surface_albedo * evaluate(r, params.surface_mean_free_path);
 }
 
 // Performs sampling of a Normalized Burley diffusion profile in polar coordinates.
 // 'u' is the random number (the value of the CDF): [0, 1).
 // rcp(s) = 1 / ShapeParam = diffuse_mean_free_path.
 // 'radius' is the sampled radial distance, s.t. (u = 0 -> r = 0) and (u = 1 -> r = Inf).
-// rcp(Pdf) is the reciprocal of the corresponding PDF value.
+// recip(Pdf) is the reciprocal of the corresponding PDF value.
 // Derivation and source: https://zero-radiance.github.io/post/sampling-diffusion/
 // The PDF has been changed to include 'radius' to convert from polar to cartesian coordinates.
-_inline_all_archs_ void sample_diffusion_profile(float u, float diffuse_mean_free_path, float& radius, float& rcpPdf) {
+_inline_all_archs_ void sample_diffusion_profile(float u, float diffuse_mean_free_path, float& radius, float& recip_PDF) {
     const float LOG2_E = 1.44269504089f;
 
     u = 1 - u; // Convert CDF to CCDF; the resulting value of (u != 0)
@@ -107,10 +113,10 @@ _inline_all_archs_ void sample_diffusion_profile(float u, float diffuse_mean_fre
     // rcpExp = rcp(expSum) = c^3 / ((4 * u) * (c^2 + 16 * u^2))
     float cc = c * c;
     float four_u = 4 * u;
-    float rcpExp = (cc * c) / (four_u * (cc + pow2(four_u)));
+    float recip_exp = (cc * c) / (four_u * (cc + pow2(four_u)));
 
     radius = x * diffuse_mean_free_path;
-    rcpPdf = (8 * PIf * radius * diffuse_mean_free_path) * rcpExp; // ((8 * Pi * r) / s) / (Exp[-s * r / 3] + Exp[-s * r])
+    recip_PDF = (8 * PIf * radius * diffuse_mean_free_path) * recip_exp; // ((8 * Pi * r) / s) / (Exp[-s * r / 3] + Exp[-s * r])
 }
 
 // Performs sampling of a Normalized Burley diffusion profile in polar coordinates.
@@ -145,8 +151,7 @@ namespace SampleMostScattering {
 
 _inline_all_archs_ MonteCarlo::PDF pdf(Parameters params, Vector3f po, Vector3f pi) {
     float r = distance(po, pi);
-    float sampled_diffuse_mean_free_path = fmax(params.diffuse_mean_free_path.x, fmax(params.diffuse_mean_free_path.y, params.diffuse_mean_free_path.z));
-    return evaluate(r, sampled_diffuse_mean_free_path);
+    return evaluate(r, params.max_surface_mean_free_path());
 }
 
 _inline_all_archs_ BSDFResponse evaluate_with_PDF(Parameters params, Vector3f po, Vector3f pi) {
@@ -157,33 +162,31 @@ _inline_all_archs_ BSDFResponse evaluate_with_PDF(Parameters params, Vector3f po
 
 // Sample the Burley normalized diffusion profile.
 _inline_all_archs_ SeparableBSSRDFPositionSample sample(Parameters params, Vector3f po, Vector3f random_sample) {
-    float sample_diffuse_mean_free_path = fmax(params.diffuse_mean_free_path.x, fmax(params.diffuse_mean_free_path.y, params.diffuse_mean_free_path.z));
-
-    float radius, reciprocal_PDF;
-    sample_diffusion_profile(random_sample.x, sample_diffuse_mean_free_path, radius, reciprocal_PDF);
+    float distance, reciprocal_PDF;
+    sample_diffusion_profile(random_sample.x, params.max_surface_mean_free_path(), distance, reciprocal_PDF);
 
     // Sample an angle and turn into an offset from origo.
     float phi = 2.0f * PIf * random_sample.y;
     float sin_phi, cos_phi;
     sincos(phi, sin_phi, cos_phi);
-    Vector3f pi_offset = { radius * cos_phi, radius * sin_phi, 0.0f };
+    Vector3f pi_offset = { distance * cos_phi, distance * sin_phi, 0.0f };
 
     SeparableBSSRDFPositionSample bssrdf_sample;
     bssrdf_sample.position = po + pi_offset;
     bssrdf_sample.PDF = 1 / reciprocal_PDF;
-    bssrdf_sample.reflectance = params.diffuse_albedo * evaluate(radius, params.diffuse_mean_free_path);
+    bssrdf_sample.reflectance = params.surface_albedo * evaluate(distance, params.surface_mean_free_path);
     return bssrdf_sample;
 }
 
-} // NS SampleMaxChannel
+} // NS SampleMostScattering
 
 namespace AlbedoMIS {
 
 _inline_all_archs_ MonteCarlo::PDF pdf(Parameters params, Vector3f po, Vector3f pi) {
     float r = distance(po, pi);
-    RGB per_channel_PDF = evaluate(r, params.diffuse_mean_free_path);
+    RGB per_channel_PDF = evaluate(r, params.surface_mean_free_path);
 
-    RGB per_channel_probability = params.diffuse_albedo / sum(params.diffuse_albedo);
+    RGB per_channel_probability = params.surface_albedo / sum(params.surface_albedo);
 
     return sum(per_channel_PDF * per_channel_probability);
 }
@@ -196,29 +199,29 @@ _inline_all_archs_ BSDFResponse evaluate_with_PDF(Parameters params, Vector3f po
 
 // Sample the Burley normalized diffusion profile.
 _inline_all_archs_ SeparableBSSRDFPositionSample sample(Parameters params, Vector3f po, Vector3f random_sample) {
-    RGB per_channel_probability = params.diffuse_albedo / sum(params.diffuse_albedo);
+    RGB per_channel_probability = params.surface_albedo / sum(params.surface_albedo);
 
     float sample_scattering_distance;
     if (random_sample.z < per_channel_probability.r)
-        sample_scattering_distance = params.diffuse_mean_free_path.x;
+        sample_scattering_distance = params.surface_mean_free_path.x;
     else if (random_sample.z < (per_channel_probability.r + per_channel_probability.g))
-        sample_scattering_distance = params.diffuse_mean_free_path.y;
+        sample_scattering_distance = params.surface_mean_free_path.y;
     else
-        sample_scattering_distance = params.diffuse_mean_free_path.z;
+        sample_scattering_distance = params.surface_mean_free_path.z;
 
-    float radius = sample_diffusion_profile(random_sample.x, sample_scattering_distance);
-    RGB per_channel_PDF = evaluate(radius, params.diffuse_mean_free_path);
+    float distance = sample_diffusion_profile(random_sample.x, sample_scattering_distance);
+    RGB per_channel_PDF = evaluate(distance, params.surface_mean_free_path);
 
     // Sample an angle and turn into an offset from origo.
     float phi = 2.0f * PIf * random_sample.y;
     float sin_phi, cos_phi;
     sincos(phi, sin_phi, cos_phi);
-    Vector3f pi_offset = { radius * cos_phi, radius * sin_phi, 0.0f };
+    Vector3f pi_offset = { distance * cos_phi, distance * sin_phi, 0.0f };
 
     SeparableBSSRDFPositionSample bssrdf_sample;
     bssrdf_sample.position = po + pi_offset;
     bssrdf_sample.PDF = sum(per_channel_PDF * per_channel_probability);
-    bssrdf_sample.reflectance = params.diffuse_albedo * per_channel_PDF;
+    bssrdf_sample.reflectance = params.surface_albedo * per_channel_PDF;
     return bssrdf_sample;
 }
 
@@ -228,8 +231,7 @@ namespace ApproximateSampling {
 
 _inline_all_archs_ MonteCarlo::PDF pdf(Parameters params, Vector3f po, Vector3f pi) {
     float r = distance(po, pi);
-    float sampled_diffuse_mean_free_path = fmax(params.diffuse_mean_free_path.x, fmax(params.diffuse_mean_free_path.y, params.diffuse_mean_free_path.z));
-    return evaluate(r, sampled_diffuse_mean_free_path);
+    return evaluate(r, params.max_surface_mean_free_path());
 }
 
 _inline_all_archs_ BSDFResponse evaluate_with_PDF(Parameters params, Vector3f po, Vector3f pi) {
@@ -240,20 +242,20 @@ _inline_all_archs_ BSDFResponse evaluate_with_PDF(Parameters params, Vector3f po
 
 // Sample the Burley normalized diffusion profile.
 _inline_all_archs_ SeparableBSSRDFPositionSample sample(Parameters params, Vector3f po, Vector3f random_sample) {
-    float sample_scattering_distance = fmax(params.diffuse_mean_free_path.x, fmax(params.diffuse_mean_free_path.y, params.diffuse_mean_free_path.z));
+    float sample_scattering_distance = params.max_surface_mean_free_path();
 
-    float radius = sample_diffusion_profile_approximation(random_sample.x, sample_scattering_distance);
+    float distance = sample_diffusion_profile_approximation(random_sample.x, sample_scattering_distance);
 
     // Sample an angle and turn into an offset from origo.
     float phi = 2.0f * PIf * random_sample.y;
     float sin_phi, cos_phi;
     sincos(phi, sin_phi, cos_phi);
-    Vector3f pi_offset = { radius * cos_phi, radius * sin_phi, 0.0f };
+    Vector3f pi_offset = { distance * cos_phi, distance * sin_phi, 0.0f };
 
     SeparableBSSRDFPositionSample bssrdf_sample;
     bssrdf_sample.position = po + pi_offset;
-    bssrdf_sample.PDF = evaluate(radius, sample_scattering_distance);
-    bssrdf_sample.reflectance = params.diffuse_albedo * evaluate(radius, params.diffuse_mean_free_path);
+    bssrdf_sample.PDF = evaluate(distance, sample_scattering_distance);
+    bssrdf_sample.reflectance = params.surface_albedo * evaluate(distance, params.surface_mean_free_path);
     return bssrdf_sample;
 }
 

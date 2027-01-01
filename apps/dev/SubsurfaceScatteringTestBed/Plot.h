@@ -157,13 +157,13 @@ inline void plot_burley(BurleySSS::Parameters::LightConfig light_config, float s
         auto params = BurleySSS::Parameters::create({ albedo, albedo, albedo }, { mean_free_path, mean_free_path, mean_free_path }, light_config);
         for (int x = 0; x < size; ++x) {
             float radius = max_radius * (x + 0.5f) / size;
-            float f = params.diffuse_albedo.r * BurleySSS::evaluate(radius, params.diffuse_mean_free_path.x);
+            float f = params.surface_albedo.r * BurleySSS::evaluate(radius, params.surface_mean_free_path.x);
 
             // Compute energy lost due to light scattering out the backside.
             float f_energy_loss = 0.0f;
             if (!isinf(slab_thickness)) {
                 float backside_distance = sqrt(pow2(radius) + pow2(slab_thickness));
-                f_energy_loss = params.diffuse_albedo.r * BurleySSS::evaluate(backside_distance, params.diffuse_mean_free_path.x);
+                f_energy_loss = params.surface_albedo.r * BurleySSS::evaluate(backside_distance, params.surface_mean_free_path.x);
             }
 
             float y = radius * (f - f_energy_loss); // Y-axis is r*R(r)
